@@ -1,6 +1,6 @@
 NAME="PRTW"
-VERSION="0.1.0"
-VERSION_ID="0.1"
-PRETTY_NAME="PRTW 0.1 (Linux kernel + Rust userspace)"
+VERSION="0.2.0"
+VERSION_ID="0.2"
+PRETTY_NAME="PRTW 0.2 (Linux kernel + Rust userspace)"
 ID=prtw
 ID_LIKE=linux
