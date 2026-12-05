@@ -146,6 +146,7 @@ fn manifest_render_then_parse_round_trips() {
         name: "hello".to_string(),
         version: "1.0.0".to_string(),
         description: "hello, world".to_string(),
+        depends: vec![],
         files: vec![
             crate::pkg::manifest::FileEntry {
                 path: "bin/hello".to_string(),
@@ -516,4 +517,225 @@ fn repository_newest_version_first() {
         .map(|e| e.version.as_str())
         .collect();
     assert_eq!(versions, vec!["2.3.4", "1.5.0", "1.0.0"]);
+}
+
+#[test]
+fn manifest_depends_parse_and_render() {
+    let text = "format=prtw-pkg-1\nname=hello\nversion=1.0.0\ndescription=Hi\ndepends=busybox\ndepends=libfoo\n\nfile 0755 0000000000000000000000000000000000000000000000000000000000000000 bin/hello\n";
+    let m = Manifest::parse(text).unwrap();
+    assert_eq!(m.depends, vec!["busybox", "libfoo"]);
+
+    let rendered = m.render();
+    let again = Manifest::parse(&rendered).unwrap();
+    assert_eq!(again.depends, vec!["busybox", "libfoo"]);
+    assert!(rendered.contains("depends=busybox"));
+    assert!(rendered.contains("depends=libfoo"));
+
+    // Empty depends is ignored.
+    let text2 = "format=prtw-pkg-1\nname=hello\nversion=1.0.0\ndepends=\n";
+    let m2 = Manifest::parse(text2).unwrap();
+    assert!(m2.depends.is_empty());
+
+    // Invalid depends name is ignored.
+    let text3 = "format=prtw-pkg-1\nname=hello\nversion=1.0.0\ndepends=bad name!\n";
+    let m3 = Manifest::parse(text3).unwrap();
+    assert!(m3.depends.is_empty());
+}
+
+fn make_pkg_with_deps(
+    root: &Path,
+    name: &str,
+    version: &str,
+    depends: &[&str],
+    files: &[(&str, u32, &[u8])],
+) -> PathBuf {
+    let dir = root.join(format!("pkg-{name}"));
+    fs::create_dir_all(dir.join("files")).unwrap();
+    let mut manifest =
+        format!("format=prtw-pkg-1\nname={name}\nversion={version}\ndescription=test\n");
+    for dep in depends {
+        manifest.push_str(&format!("depends={dep}\n"));
+    }
+    if !files.is_empty() {
+        manifest.push('\n');
+    }
+    for (path, mode, data) in files {
+        write(&dir.join("files").join(path), data);
+        manifest.push_str(&format!(
+            "file {:04o} {} {}\n",
+            mode,
+            payload_hash(data),
+            path
+        ));
+    }
+    write(&dir.join("manifest"), manifest.as_bytes());
+    dir
+}
+
+#[test]
+fn resolve_dependencies_returns_dependencies_first() {
+    let root = temp_dir("dep-resolve-root");
+    let db = temp_dir("dep-resolve-db");
+    let tmp = temp_dir("dep-resolve-tmp");
+
+    // C has no dependencies.
+    let src_c = make_pkg_with_deps(&root, "c", "1.0.0", &[], &[("bin/c", 0o755, b"c\n")]);
+    let pkg_c = src_c.join("c-1.0.0.prtwpkg");
+    package::create(&src_c, Some(&pkg_c)).unwrap();
+    let hash_c = sha256sum(&pkg_c);
+
+    // B depends on C.
+    let src_b = make_pkg_with_deps(&root, "b", "1.0.0", &["c"], &[("bin/b", 0o755, b"b\n")]);
+    let pkg_b = src_b.join("b-1.0.0.prtwpkg");
+    package::create(&src_b, Some(&pkg_b)).unwrap();
+    let hash_b = sha256sum(&pkg_b);
+
+    // A depends on B.
+    let src_a = make_pkg_with_deps(&root, "a", "1.0.0", &["b"], &[("bin/a", 0o755, b"a\n")]);
+    let pkg_a = src_a.join("a-1.0.0.prtwpkg");
+    package::create(&src_a, Some(&pkg_a)).unwrap();
+    let hash_a = sha256sum(&pkg_a);
+
+    // Write an index listing all three.
+    let idx = temp_dir("index").join("index");
+    write(
+        &idx,
+        format!(
+            "name=a\nversion=1.0.0\ndescription=A\nurl={}\nsha256={}\n\n\
+             name=b\nversion=1.0.0\ndescription=B\nurl={}\nsha256={}\n\n\
+             name=c\nversion=1.0.0\ndescription=C\nurl={}\nsha256={}\n",
+            pkg_a.display(),
+            hash_a,
+            pkg_b.display(),
+            hash_b,
+            pkg_c.display(),
+            hash_c,
+        )
+        .as_bytes(),
+    );
+    repository::add_repo(&db, "example", idx.to_str().unwrap()).unwrap();
+
+    let resolved = repository::resolve_dependencies(&db, "a", &tmp).unwrap();
+    let names: Vec<_> = resolved.iter().map(|p| p.entry.name.as_str()).collect();
+    assert_eq!(names, vec!["c", "b", "a"]);
+}
+
+#[test]
+fn resolve_dependencies_detects_cycle() {
+    let root = temp_dir("dep-cycle-root");
+    let db = temp_dir("dep-cycle-db");
+    let tmp = temp_dir("dep-cycle-tmp");
+
+    // A depends on B, B depends on A.
+    let src_a = make_pkg_with_deps(&root, "a", "1.0.0", &["b"], &[("bin/a", 0o755, b"a\n")]);
+    let pkg_a = src_a.join("a-1.0.0.prtwpkg");
+    package::create(&src_a, Some(&pkg_a)).unwrap();
+    let hash_a = sha256sum(&pkg_a);
+
+    let src_b = make_pkg_with_deps(&root, "b", "1.0.0", &["a"], &[("bin/b", 0o755, b"b\n")]);
+    let pkg_b = src_b.join("b-1.0.0.prtwpkg");
+    package::create(&src_b, Some(&pkg_b)).unwrap();
+    let hash_b = sha256sum(&pkg_b);
+
+    let idx = temp_dir("cycle-index").join("index");
+    write(
+        &idx,
+        format!(
+            "name=a\nversion=1.0.0\ndescription=A\nurl={}\nsha256={}\n\n\
+             name=b\nversion=1.0.0\ndescription=B\nurl={}\nsha256={}\n",
+            pkg_a.display(),
+            hash_a,
+            pkg_b.display(),
+            hash_b,
+        )
+        .as_bytes(),
+    );
+    repository::add_repo(&db, "example", idx.to_str().unwrap()).unwrap();
+
+    let result = repository::resolve_dependencies(&db, "a", &tmp);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("dependency cycle"));
+}
+
+#[test]
+fn install_and_upgrade_by_name() {
+    let root = temp_dir("upgrade-root");
+    let db = temp_dir("upgrade-db");
+    let tmp = temp_dir("upgrade-tmp");
+
+    // Create and index hello 1.0.0 (no dependencies).
+    let src_v1 = make_pkg_with_deps(
+        &tmp,
+        "hello",
+        "1.0.0",
+        &[],
+        &[("bin/hello", 0o755, b"v1\n")],
+    );
+    let pkg_v1 = src_v1.join("hello-1.0.0.prtwpkg");
+    package::create(&src_v1, Some(&pkg_v1)).unwrap();
+    let hash_v1 = sha256sum(&pkg_v1);
+
+    let idx = temp_dir("upgrade-index").join("index");
+    write(
+        &idx,
+        format!(
+            "name=hello\nversion=1.0.0\ndescription=v1\nurl={}\nsha256={}\n",
+            pkg_v1.display(),
+            hash_v1,
+        )
+        .as_bytes(),
+    );
+    repository::add_repo(&db, "example", idx.to_str().unwrap()).unwrap();
+
+    // Install 1.0.0.
+    let report = package::install(&pkg_v1, &root, &db).unwrap();
+    assert_eq!(report.version, "1.0.0");
+    assert_eq!(fs::read_to_string(root.join("bin/hello")).unwrap(), "v1\n");
+
+    // Create and index hello 2.0.0 (depends on nothing new).
+    let src_v2 = make_pkg_with_deps(
+        &tmp,
+        "hello",
+        "2.0.0",
+        &[],
+        &[("bin/hello", 0o755, b"v2\n")],
+    );
+    let pkg_v2 = src_v2.join("hello-2.0.0.prtwpkg");
+    package::create(&src_v2, Some(&pkg_v2)).unwrap();
+    let hash_v2 = sha256sum(&pkg_v2);
+
+    // Update index to 2.0.0.
+    write(
+        &idx,
+        format!(
+            "name=hello\nversion=2.0.0\ndescription=v2\nurl={}\nsha256={}\n",
+            pkg_v2.display(),
+            hash_v2,
+        )
+        .as_bytes(),
+    );
+
+    // Upgrade.
+    let report = package::upgrade("hello", &root, &db).unwrap();
+    assert_eq!(report.version, "2.0.0");
+    assert_eq!(fs::read_to_string(root.join("bin/hello")).unwrap(), "v2\n");
+
+    // Upgrading again to same version should error.
+    let result = package::upgrade("hello", &root, &db);
+    assert!(result.is_err());
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("already at version"));
+
+    // Installing unknown package errors.
+    let result = package::upgrade("nope", &root, &db);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("not installed"));
+}
+
+/// Compute the SHA-256 hex digest of a file.
+fn sha256sum(path: &Path) -> String {
+    let data = fs::read(path).unwrap();
+    crate::pkg::sha256::hex(&crate::pkg::sha256::digest(&data))
 }

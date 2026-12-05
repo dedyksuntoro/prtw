@@ -10,7 +10,6 @@ mod pkg;
 
 use pkg::package::{self, DEFAULT_DB, DEFAULT_ROOT};
 use pkg::repository;
-use pkg::sha256;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +30,8 @@ Usage:
   prtw-pkg info <package.prtwpkg>                   show a package manifest
   prtw-pkg verify <package.prtwpkg>                 verify the archive and payload checksums
   prtw-pkg pack <source-dir> [-o <package.prtwpkg>] create an archive from a source directory
+  prtw-pkg upgrade <name> [--root DIR] [--db DIR]
+                          upgrade an installed package to the newest available version
   prtw-pkg search <query> [--db DIR]                search configured repositories
   prtw-pkg repo add <name> <url> [--db DIR]         add or replace a repository
   prtw-pkg repo list [--db DIR]                     list configured repositories
@@ -121,6 +122,7 @@ fn run() -> Result<(), String> {
         "verify" | "check" => verify(&positional),
         "search" => search(&positional, &options),
         "repo" => repo(&positional, &options),
+        "upgrade" => upgrade(&positional, &options),
         "help" => {
             print!("{USAGE}");
             Ok(())
@@ -195,25 +197,53 @@ fn install(positional: &[String], options: &Options) -> Result<(), String> {
 }
 
 fn install_by_name(name: &str, root: &Path, db: &Path) -> Result<package::InstallReport, String> {
-    let repo = repository::load_repository(db)
-        .map_err(|error| format!("cannot load repository: {error}"))?;
-    let entry = repository::find_package(&repo.entries, name)
-        .ok_or_else(|| format!("package {name} not found in any repository"))?;
     let tmp = db.join("downloads");
     fs::create_dir_all(&tmp).map_err(|error| format!("cannot create download dir: {error}"))?;
-    let archive = tmp.join(format!("{}-{}.prtwpkg", name, entry.version));
-    repository::fetch_package(&entry.url, &archive)
-        .map_err(|error| format!("cannot fetch {name}: {error}"))?;
-    if let Some(expected) = &entry.sha256 {
-        let data = fs::read(&archive).map_err(|error| format!("cannot read archive: {error}"))?;
-        let actual = sha256::hex(&sha256::digest(&data));
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(format!(
-                "checksum mismatch for {name}: expected {expected}, got {actual}"
-            ));
+
+    // Resolve the package and all its transitive dependencies (dependencies
+    // first), downloading each archive into the temporary directory.
+    let resolved =
+        repository::resolve_dependencies(db, name, &tmp).map_err(|error| format!("{error}"))?;
+
+    // Install every package in order. A dependency that is already installed is
+    // skipped; the requested package itself must not be already installed.
+    let mut reports = Vec::new();
+    for resolved_pkg in &resolved {
+        match package::install(&resolved_pkg.archive_path, root, db) {
+            Ok(report) => reports.push(report),
+            Err(error) => {
+                if error.to_string().contains("already installed") {
+                    continue;
+                }
+                return Err(format!("install failed: {error}"));
+            }
         }
     }
-    package::install(&archive, root, db).map_err(|error| format!("install failed: {error}"))
+
+    // Return the report for the requested package (last one with a matching
+    // name in dependency order).
+    reports
+        .into_iter()
+        .find(|report| report.name == name)
+        .ok_or_else(|| format!("package {name} could not be installed"))
+}
+
+fn upgrade(positional: &[String], options: &Options) -> Result<(), String> {
+    let name = argument(
+        positional,
+        0,
+        "usage: prtw-pkg upgrade <name> [--root DIR] [--db DIR]",
+    )?;
+    let report =
+        package::upgrade(name, &options.root, &options.db).map_err(|error| error.to_string())?;
+    println!(
+        "upgraded {} to {} ({} files) into {}",
+        report.name,
+        report.version,
+        report.files,
+        options.root.display()
+    );
+    Ok(())
 }
 
 fn remove(positional: &[String], options: &Options) -> Result<(), String> {

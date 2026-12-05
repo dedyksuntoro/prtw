@@ -402,9 +402,15 @@ format=prtw-pkg-1
 name=hello
 version=1.0.0
 description=Example package for prtw-pkg
+depends=busybox
 file 0755 <sha256> bin/hello
 file 0644 <sha256> share/doc/hello/README
 ```
+
+Multiple `depends=` lines are allowed, one per dependency. When a package is
+installed from a repository, `prtw-pkg` reads its manifest, resolves every
+dependency transitively from the configured repositories, and installs them in
+dependency order. Dependency cycles are detected and rejected.
 
 `prtw-pkg pack` generates the `file` lines and the SHA-256 for every payload
 file, so a source package only needs `name`, `version`, and `description`:
@@ -432,12 +438,17 @@ manifest. All payload hashes are verified before any file is written.
 | Command | Description |
 |---|---|
 | `prtw-pkg install <pkg>` | verify and install below `/usr/local` |
+| `prtw-pkg upgrade <name>` | upgrade to the newest available version |
 | `prtw-pkg remove <name>` | remove recorded files; keep modified ones |
 | `prtw-pkg list` | list installed packages |
 | `prtw-pkg files <name>` | list the files of an installed package |
 | `prtw-pkg info <pkg>` | show a package manifest |
 | `prtw-pkg verify <pkg>` | verify the archive and payload checksums |
 | `prtw-pkg pack <dir> [-o <pkg>]` | create an archive from a source directory |
+| `prtw-pkg search <query>` | search configured repositories |
+| `prtw-pkg repo add <name> <url>` | add or replace a repository |
+| `prtw-pkg repo list` | list configured repositories |
+| `prtw-pkg repo remove <name>` | remove a repository |
 
 `--root DIR` changes the install prefix and `--db DIR` changes the database
 location (useful for tests). Defaults are `/usr/local` and
@@ -474,9 +485,10 @@ from the persistent ext4 disk, an installed `hello` survives a reboot.
 
 ### v0 limitations
 
-- No remote repository or signature verification yet; packages are local files.
-- No dependency resolution: dependencies in the manifest are not implemented.
-- Reinstalling an installed name is refused; run `remove` first.
+- No remote repository over HTTPS yet; packages are local files (or `file://`
+  URLs). Repository index and dependency resolution are supported.
+- No signature verification yet.
+- Reinstalling an installed name is refused; run `remove` or `upgrade` first.
 - If a package file was changed after installation, `remove` keeps it and
   prints a warning instead of deleting local modifications.
 - The archive is not compressed and is read into memory, which is fine for small

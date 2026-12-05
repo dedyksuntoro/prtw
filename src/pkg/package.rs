@@ -5,7 +5,8 @@
 //! persistent ext4 data disk by `prtw-init`.
 
 use crate::pkg::manifest::{self, FileEntry, Manifest};
-use crate::pkg::{sha256, tar};
+use crate::pkg::{repository, sha256, tar};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -552,4 +553,77 @@ pub fn installed_files(name: &str, db: &Path) -> io::Result<Vec<String>> {
         .into_iter()
         .map(|(_, _, path)| path)
         .collect())
+}
+
+/// Upgrade an installed package to the newest version available in the
+/// repository. Removes the old version first, then installs the new one with
+/// all its dependencies.
+pub fn upgrade(name: &str, root: &Path, db: &Path) -> io::Result<InstallReport> {
+    // Confirm the package is currently installed.
+    let installed = list(db).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot read database: {error}"),
+        )
+    })?;
+    let installed_version = installed
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.version.as_str())
+        .ok_or_else(|| invalid(format!("package {name} is not installed")))?;
+
+    // Find the newest version available in the repository.
+    let repo = repository::load_repository(db).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot load repository: {error}"),
+        )
+    })?;
+    let entry = repository::find_package(&repo.entries, name)
+        .ok_or_else(|| invalid(format!("package {name} not found in any repository")))?;
+
+    if repository::compare_versions(installed_version, &entry.version) != Ordering::Less {
+        return Err(invalid(format!(
+            "package {name} is already at version {installed_version} (repository has {})",
+            entry.version
+        )));
+    }
+
+    // Remove the old version (keeping locally modified files), then install
+    // the new version with all its dependencies.
+    remove(name, root, db).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot remove old {name}: {error}"),
+        )
+    })?;
+
+    let tmp = db.join("downloads");
+    fs::create_dir_all(&tmp).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot create download dir: {error}"),
+        )
+    })?;
+
+    let resolved = repository::resolve_dependencies(db, name, &tmp)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error}")))?;
+
+    let mut reports = Vec::new();
+    for resolved_pkg in &resolved {
+        match install(&resolved_pkg.archive_path, root, db) {
+            Ok(report) => reports.push(report),
+            Err(error) => {
+                if error.to_string().contains("already installed") {
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    reports
+        .into_iter()
+        .find(|report| report.name == name)
+        .ok_or_else(|| invalid(format!("package {name} could not be installed")))
 }

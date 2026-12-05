@@ -28,6 +28,7 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    pub depends: Vec<String>,
     pub files: Vec<FileEntry>,
 }
 
@@ -61,6 +62,7 @@ impl Manifest {
         let mut name = None;
         let mut version = None;
         let mut description = String::new();
+        let mut depends = Vec::new();
         let mut files = Vec::new();
         let mut seen = BTreeSet::new();
 
@@ -131,6 +133,11 @@ impl Manifest {
                 "name" => name = Some(value.to_string()),
                 "version" => version = Some(value.to_string()),
                 "description" => description = value.to_string(),
+                "depends" => {
+                    if !value.is_empty() && valid_name(value) {
+                        depends.push(value.to_string());
+                    }
+                }
                 "format" => {}
                 other => {
                     return Err(invalid(format!(
@@ -154,6 +161,7 @@ impl Manifest {
             name,
             version,
             description,
+            depends,
             files,
         })
     }
@@ -164,6 +172,9 @@ impl Manifest {
             "format=prtw-pkg-1\nname={}\nversion={}\ndescription={}\n",
             self.name, self.version, description
         );
+        for dep in &self.depends {
+            out.push_str(&format!("depends={dep}\n"));
+        }
         if !self.files.is_empty() {
             out.push('\n');
         }

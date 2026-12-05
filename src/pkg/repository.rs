@@ -31,9 +31,12 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::pkg::package;
 
 pub const REPOS_DIR: &str = "repos";
 
@@ -312,4 +315,110 @@ fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
             Err(error)
         }
     }
+}
+
+/// A package resolved from the repository, downloaded and ready to install.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ResolvedPackage {
+    pub entry: IndexEntry,
+    pub archive_path: PathBuf,
+}
+
+/// Resolve a package and all its transitive dependencies from the repository.
+///
+/// Returns packages in dependency order (dependencies first), with no
+/// duplicates. Each package archive is downloaded into `temp_dir`. A
+/// dependency cycle produces an error.
+pub fn resolve_dependencies(
+    db: &Path,
+    start_name: &str,
+    temp_dir: &Path,
+) -> io::Result<Vec<ResolvedPackage>> {
+    fs::create_dir_all(temp_dir)?;
+    let repo = load_repository(db)?;
+
+    let mut visited = BTreeSet::new();
+    let mut visiting = BTreeSet::new(); // currently on the DFS stack (cycle detection)
+    let mut order: Vec<IndexEntry> = Vec::new();
+
+    visit(
+        start_name,
+        &repo,
+        &mut visited,
+        &mut visiting,
+        &mut order,
+        temp_dir,
+    )?;
+
+    let resolved: Vec<ResolvedPackage> = order
+        .into_iter()
+        .map(|entry| {
+            let archive_path = temp_dir.join(format!("{}-{}.prtwpkg", entry.name, entry.version));
+            ResolvedPackage {
+                entry,
+                archive_path,
+            }
+        })
+        .collect();
+
+    Ok(resolved)
+}
+
+fn visit(
+    name: &str,
+    repo: &Repository,
+    visited: &mut BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+    order: &mut Vec<IndexEntry>,
+    temp_dir: &Path,
+) -> io::Result<()> {
+    if visited.contains(name) {
+        return Ok(());
+    }
+    if visiting.contains(name) {
+        return Err(invalid(format!(
+            "dependency cycle detected involving {name}"
+        )));
+    }
+    visiting.insert(name.to_string());
+
+    let entry = find_package(&repo.entries, name)
+        .ok_or_else(|| invalid(format!("package {name} not found in any repository")))?;
+
+    let archive_path = temp_dir.join(format!("{}-{}.prtwpkg", entry.name, entry.version));
+    fetch_package(&entry.url, &archive_path)?;
+
+    if let Some(expected) = &entry.sha256 {
+        let data = fs::read(&archive_path).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("cannot read archive: {error}"),
+            )
+        })?;
+        let actual = crate::pkg::sha256::hex(&crate::pkg::sha256::digest(&data));
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("checksum mismatch for {name}: expected {expected}, got {actual}"),
+            ));
+        }
+    }
+
+    let package = package::load(&archive_path).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot load {name}: {error}"),
+        )
+    })?;
+
+    for dep in &package.manifest.depends {
+        visit(dep, repo, visited, visiting, order, temp_dir)?;
+    }
+
+    visiting.remove(name);
+    visited.insert(name.to_string());
+    order.push(entry.clone());
+
+    Ok(())
 }
