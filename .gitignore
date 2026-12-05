@@ -1,0 +1,14 @@
+/target
+/build
+/kernel
+/disk
+
+# Generated package archives and checksum sidecars
+/*.prtwpkg
+/*.prtwpkg.sha256
+
+# Editor and OS files
+*.swp
+*.swo
+*~
+.DS_Store

@@ -1,0 +1,24 @@
+[package]
+name = "prtw"
+version = "0.1.0"
+edition = "2021"
+description = "PRTW - a minimal Linux-based OS with a Rust userspace"
+authors = ["PRTW contributors"]
+license = "MIT"
+readme = "README.md"
+keywords = ["linux", "rust", "operating-system", "initramfs", "qemu"]
+
+[[bin]]
+name = "prtw-init"
+path = "src/main.rs"
+
+[[bin]]
+name = "prtw-pkg"
+path = "src/bin/prtw-pkg.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,13 @@
+Welcome to PRTW.
+
+This system runs the Linux kernel with a userspace written in Rust.
+PID 1 is prtw-init, and the built-in shell is called prtw-sh.
+
+  help        list built-in commands
+  prtwfetch   system summary
+  net         network status
+  ps          running processes
+  prtw-pkg    install, remove, and list packages
+  poweroff    power off the system
+
+Run 'make busybox' before building to add BusyBox tools.

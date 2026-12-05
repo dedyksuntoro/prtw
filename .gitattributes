@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+*.sh text eol=lf
+Makefile text eol=lf
+packages/hello/files/bin/hello text eol=lf
+
+*.png binary
+*.jpg binary
+*.iso binary
+*.img binary

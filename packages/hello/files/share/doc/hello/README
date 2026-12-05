@@ -1,0 +1,10 @@
+hello example package
+=====================
+
+This file belongs to the example package used by the PRTW test suite.
+Try:
+
+  prtw-pkg install /usr/share/prtw-pkg/hello-1.0.0.prtwpkg
+  hello
+  prtw-pkg files hello
+  prtw-pkg remove hello

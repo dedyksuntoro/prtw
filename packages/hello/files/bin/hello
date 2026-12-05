@@ -1,0 +1,4 @@
+#!/bin/sh
+# Example program installed by prtw-pkg into /usr/local/bin.
+echo "Hello from PRTW!"
+echo "This program was installed with prtw-pkg."

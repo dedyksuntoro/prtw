@@ -1,0 +1,4 @@
+# PRTW ships a single self-contained init binary, so link the C runtime
+# statically. This keeps the initramfs free of a dynamic loader and libraries.
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

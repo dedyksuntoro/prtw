@@ -1,0 +1,13 @@
+# PRTW network configuration.
+#
+# These defaults match QEMU user-mode networking (slirp):
+#   guest 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3
+#
+# Edit this file, run `net set ...`, or use DHCP:
+#   dhcp=1
+# `net dhcp eth0` writes that line for you.
+interface=eth0
+address=10.0.2.15
+netmask=255.255.255.0
+gateway=10.0.2.2
+dns=10.0.2.3

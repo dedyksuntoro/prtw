@@ -1,0 +1,6 @@
+# PRTW shell settings (used when BusyBox sh is started)
+
+export HOME=/root
+export USER=root
+export PATH=/usr/local/bin:/usr/local/sbin:/bin:/sbin:/usr/bin:/usr/sbin
+export PS1='prtw:\w# '
