@@ -9,6 +9,7 @@
 #   make run-iso    boot the built ISO in QEMU
 #   make busybox    download static BusyBox (optional extra tools)
 #   make kernel     download the Linux kernel
+#   make install-disk install PRTW onto a target disk/image (needs root)
 #   make clean      remove build output (keeps the data disk)
 #   make distclean  remove build output and the kernel
 
@@ -21,7 +22,7 @@ MEMORY    ?= 256M
 DISK      ?= disk/prtw-data.img
 DISK_SIZE ?= 64M
 
-.PHONY: all help check build run iso run-iso kernel busybox disk reset-disk clean distclean
+.PHONY: all help check build run iso run-iso install-disk kernel busybox disk reset-disk clean distclean
 
 all: build
 
@@ -35,6 +36,7 @@ help:
 	@echo "  make reset-disk delete the data disk and create a fresh one"
 	@echo "  make iso        build a bootable ISO"
 	@echo "  make run-iso    boot the ISO in QEMU"
+	@echo "  make install-disk install PRTW onto a target disk/image (needs root)"
 	@echo "  make busybox    download static BusyBox (optional)"
 	@echo "  make kernel     download the Linux kernel"
 	@echo "  make clean      remove build output (keeps the data disk)"
@@ -80,6 +82,9 @@ iso: build
 
 run-iso: iso disk
 	PRTW_MEMORY="$(MEMORY)" PRTW_DISK="$(DISK)" scripts/run-iso.sh
+
+install-disk: build
+	sudo scripts/install-disk.sh "${INSTALL_DISK:-prtw.img}"
 
 clean:
 	cargo clean

@@ -122,6 +122,27 @@ The console is the terminal (serial). Leave with:
 poweroff
 ```
 
+### Install to disk
+
+PRTW can be installed onto a real disk or a raw image file with a GRUB
+bootloader and an ext4 root partition:
+
+```bash
+make build                    # build kernel, modules, and initramfs
+sudo make install-disk        # install to prtw.img (default)
+sudo make install-disk INSTALL_DISK=/dev/sdX  # install to a real disk
+```
+
+The installed disk boots directly in QEMU:
+
+```bash
+qemu-system-x86_64 -drive file=prtw.img,if=virtio,format=raw -serial stdio
+```
+
+`make install-disk` needs root because it creates a partition table,
+formats ext4, and installs GRUB. UEFI GRUB is installed when the host
+toolchain supports it; otherwise only the BIOS target is written.
+
 Other targets:
 
 ```bash
