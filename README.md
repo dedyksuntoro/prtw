@@ -550,6 +550,10 @@ from the persistent ext4 disk, an installed `hello` survives a reboot.
   `id`, `whoami`, `chmod`, and `chown` builtins. All processes currently run as
   root (UID 0); true setuid/setgid execution and non-root login shells are a
   post-v0 goal.
+- **Graphics (framebuffer).** The shell provides an `fbinfo` builtin that
+  reports kernel framebuffer metadata from `/sys/class/graphics/fb0` (if a
+  framebuffer driver is loaded). Drawing to the framebuffer, virtual terminals,
+  and a graphical shell are post-v0 goals.
 
 ## Roadmap
 

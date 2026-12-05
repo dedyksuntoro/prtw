@@ -229,6 +229,7 @@ fn dispatch(argv: &[String]) -> Option<io::Result<()>> {
         "whoami" => cmd_whoami(),
         "chmod" => cmd_chmod(args),
         "chown" => cmd_chown(args),
+        "fbinfo" => cmd_fbinfo(),
         "echo" => {
             println!("{}", args.join(" "));
             Ok(())
@@ -323,6 +324,7 @@ fn cmd_help() {
     println!("  whoami               show current user name");
     println!("  chmod <mode> <file>  change file mode bits");
     println!("  chown <owner> <file> change file owner (numeric uid:gid)");
+    println!("  fbinfo               show framebuffer device info (if present)");
     println!("  clear                clear the screen");
     println!("  poweroff | halt | reboot");
     println!("  exit                 exit (PID 1 powers off)");
@@ -414,6 +416,38 @@ fn cmd_chown(args: &[String]) -> io::Result<()> {
 
 fn cmd_pwd() -> io::Result<()> {
     println!("{}", env::current_dir()?.display());
+    Ok(())
+}
+
+fn cmd_fbinfo() -> io::Result<()> {
+    let fb_dir = Path::new("/sys/class/graphics/fb0");
+    if !fb_dir.is_dir() {
+        println!("no framebuffer device found at /sys/class/graphics/fb0");
+        return Ok(());
+    }
+    let read = |file: &str| {
+        fs::read_to_string(fb_dir.join(file))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    println!("Framebuffer device: fb0");
+    println!("  name       : {}", read("name"));
+    println!(
+        "  size       : {} x {}",
+        read("virtual_size"),
+        read("virtual_size")
+    );
+    println!("  bits/pixel : {}", read("bits_per_pixel"));
+    println!("  red        : {}", read("red"));
+    println!("  green      : {}", read("green"));
+    println!("  blue       : {}", read("blue"));
+    if Path::new("/dev/fb0").exists() {
+        println!("  device     : /dev/fb0 present");
+    }
+    println!();
+    println!("Graphical output via framebuffer is a post-v0 goal. This command only");
+    println!("reports kernel framebuffer metadata; PRTW does not yet draw to it.");
     Ok(())
 }
 
