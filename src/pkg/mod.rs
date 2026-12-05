@@ -4,6 +4,7 @@
 //! this module. It intentionally uses `std` only, so packages can be created
 //! and installed without pulling in external crates.
 
+pub mod keystore;
 pub mod manifest;
 pub mod package;
 pub mod repository;

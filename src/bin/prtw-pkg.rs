@@ -8,6 +8,7 @@
 #[path = "../pkg/mod.rs"]
 mod pkg;
 
+use pkg::keystore;
 use pkg::package::{self, DEFAULT_DB, DEFAULT_ROOT};
 use pkg::repository;
 use std::env;
@@ -28,7 +29,7 @@ Usage:
   prtw-pkg list [--db DIR]                          list installed packages
   prtw-pkg files <name> [--db DIR]                  list the files of an installed package
   prtw-pkg info <package.prtwpkg>                   show a package manifest
-  prtw-pkg verify <package.prtwpkg>                 verify the archive and payload checksums
+  prtw-pkg verify <package.prtwpkg> [--sig <package.sig>] verify the archive and payload checksums
   prtw-pkg pack <source-dir> [-o <package.prtwpkg>] create an archive from a source directory
   prtw-pkg upgrade <name> [--root DIR] [--db DIR]
                           upgrade an installed package to the newest available version
@@ -36,20 +37,27 @@ Usage:
   prtw-pkg repo add <name> <url> [--db DIR]         add or replace a repository
   prtw-pkg repo list [--db DIR]                     list configured repositories
   prtw-pkg repo remove <name> [--db DIR]            remove a repository
+  prtw-pkg trust add <name> <pubkey-hex> [--db DIR] add or replace a trusted public key
+  prtw-pkg trust list [--db DIR]                    list trusted public keys
+  prtw-pkg trust remove <name> [--db DIR]           remove a trusted public key
 
 Options:
   --root DIR      installation prefix (default: /usr/local)
   --db DIR        package database (default: /var/lib/prtw-pkg)
   -o, --output F  output archive for pack
+  --sig F         signature file for verify/install
   -h, --help      show this help
   -V, --version   show the package manager version
 
 A package source directory contains:
-  manifest        name, version, description
+  manifest        name, version, description[, depends=...]
   files/          payload, installed below the install prefix
 
 A repository index lists packages with name, version, url, and sha256.
 The archive checksum is written next to the package as <package>.sha256.
+A package signature is written next to the package as <package>.sig:
+  <key-name>
+  <64-hex-signature>
 ";
 
 #[derive(Debug)]
@@ -57,6 +65,7 @@ struct Options {
     root: PathBuf,
     db: PathBuf,
     output: Option<PathBuf>,
+    signature: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -65,6 +74,7 @@ impl Default for Options {
             root: PathBuf::from(DEFAULT_ROOT),
             db: PathBuf::from(DEFAULT_DB),
             output: None,
+            signature: None,
         }
     }
 }
@@ -106,6 +116,9 @@ fn run() -> Result<(), String> {
             "-o" | "--output" => {
                 options.output = Some(PathBuf::from(take_value(&args, &mut index, "--output")?))
             }
+            "--sig" => {
+                options.signature = Some(PathBuf::from(take_value(&args, &mut index, "--sig")?))
+            }
             value if value.starts_with('-') => return Err(format!("unknown option: {value}")),
             value => positional.push(value.to_string()),
         }
@@ -119,10 +132,11 @@ fn run() -> Result<(), String> {
         "list" | "installed" => list(&options),
         "files" => files(&positional, &options),
         "info" => info(&positional),
-        "verify" | "check" => verify(&positional),
+        "verify" | "check" => verify(&positional, &options),
         "search" => search(&positional, &options),
         "repo" => repo(&positional, &options),
         "upgrade" => upgrade(&positional, &options),
+        "trust" => trust(&positional, &options),
         "help" => {
             print!("{USAGE}");
             Ok(())
@@ -172,7 +186,7 @@ fn install(positional: &[String], options: &Options) -> Result<(), String> {
     let ident = argument(
         positional,
         0,
-        "usage: prtw-pkg install <name|package.prtwpkg> [--root DIR] [--db DIR]",
+        "usage: prtw-pkg install <name|package.prtwpkg> [--root DIR] [--db DIR] [--sig FILE]",
     )?;
     if options.root == Path::new(DEFAULT_ROOT) && !is_mounted(DEFAULT_ROOT) {
         eprintln!(
@@ -181,10 +195,19 @@ fn install(positional: &[String], options: &Options) -> Result<(), String> {
         );
     }
     let report = if Path::new(ident).exists() {
+        if let Some(sig) = &options.signature {
+            verify_signature_file(Path::new(ident), sig, &options.db)
+                .map_err(|error| format!("signature verification failed: {error}"))?;
+        }
         package::install(Path::new(ident), &options.root, &options.db)
             .map_err(|error| format!("install failed: {error}"))?
     } else {
-        install_by_name(ident, &options.root, &options.db)?
+        install_by_name(
+            ident,
+            &options.root,
+            &options.db,
+            options.signature.as_deref(),
+        )?
     };
     println!(
         "installed {} {} ({} files) into {}",
@@ -196,7 +219,12 @@ fn install(positional: &[String], options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-fn install_by_name(name: &str, root: &Path, db: &Path) -> Result<package::InstallReport, String> {
+fn install_by_name(
+    name: &str,
+    root: &Path,
+    db: &Path,
+    signature: Option<&Path>,
+) -> Result<package::InstallReport, String> {
     let tmp = db.join("downloads");
     fs::create_dir_all(&tmp).map_err(|error| format!("cannot create download dir: {error}"))?;
 
@@ -204,6 +232,18 @@ fn install_by_name(name: &str, root: &Path, db: &Path) -> Result<package::Instal
     // first), downloading each archive into the temporary directory.
     let resolved =
         repository::resolve_dependencies(db, name, &tmp).map_err(|error| format!("{error}"))?;
+
+    // If a signature file was given, verify every downloaded archive against it.
+    if let Some(sig) = signature {
+        for resolved_pkg in &resolved {
+            verify_signature_file(&resolved_pkg.archive_path, sig, db).map_err(|error| {
+                format!(
+                    "signature verification failed for {}: {error}",
+                    resolved_pkg.entry.name
+                )
+            })?;
+        }
+    }
 
     // Install every package in order. A dependency that is already installed is
     // skipped; the requested package itself must not be already installed.
@@ -226,6 +266,16 @@ fn install_by_name(name: &str, root: &Path, db: &Path) -> Result<package::Instal
         .into_iter()
         .find(|report| report.name == name)
         .ok_or_else(|| format!("package {name} could not be installed"))
+}
+
+/// Verify a local package archive against a `.sig` signature file using a
+/// trusted key from the package database.
+fn verify_signature_file(
+    archive_path: &Path,
+    signature_path: &Path,
+    db: &Path,
+) -> Result<(), String> {
+    keystore::verify_signature(db, archive_path, signature_path).map_err(|error| error.to_string())
 }
 
 fn upgrade(positional: &[String], options: &Options) -> Result<(), String> {
@@ -302,8 +352,12 @@ fn info(positional: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn verify(positional: &[String]) -> Result<(), String> {
-    let path = argument(positional, 0, "usage: prtw-pkg verify <package.prtwpkg>")?;
+fn verify(positional: &[String], options: &Options) -> Result<(), String> {
+    let path = argument(
+        positional,
+        0,
+        "usage: prtw-pkg verify <package.prtwpkg> [--sig FILE]",
+    )?;
     let package =
         package::load(Path::new(path)).map_err(|error| format!("verification failed: {error}"))?;
     println!(
@@ -312,6 +366,11 @@ fn verify(positional: &[String]) -> Result<(), String> {
         package.manifest.version,
         package.manifest.files.len()
     );
+    if let Some(sig) = &options.signature {
+        verify_signature_file(Path::new(path), sig, &options.db)
+            .map_err(|error| format!("signature verification failed: {error}"))?;
+        println!("signature ok: {path} (key from {})", sig.display());
+    }
     Ok(())
 }
 
@@ -377,6 +436,54 @@ fn repo(positional: &[String], options: &Options) -> Result<(), String> {
             println!("removed repository {name}");
         }
         other => return Err(format!("unknown repo command: {other}")),
+    }
+    Ok(())
+}
+
+fn trust(positional: &[String], options: &Options) -> Result<(), String> {
+    let sub = positional.first().map(String::as_str).ok_or_else(|| {
+        "usage: prtw-pkg trust add <name> <pubkey-hex> | trust list | trust remove <name>"
+            .to_string()
+    })?;
+    match sub {
+        "add" => {
+            let name = argument(
+                positional,
+                1,
+                "usage: prtw-pkg trust add <name> <pubkey-hex> [--db DIR]",
+            )?;
+            let pubkey = argument(
+                positional,
+                2,
+                "usage: prtw-pkg trust add <name> <pubkey-hex> [--db DIR]",
+            )?;
+            keystore::add_trusted_key(&options.db, name, pubkey)
+                .map_err(|error| format!("cannot add trusted key: {error}"))?;
+            println!("added trusted key {name}");
+        }
+        "list" => {
+            let keys = keystore::list_trusted_keys(&options.db)
+                .map_err(|error| format!("cannot list trusted keys: {error}"))?;
+            if keys.is_empty() {
+                println!("no trusted keys configured");
+            } else {
+                println!("{:<20}", "KEY NAME");
+                for key in keys {
+                    println!("{:<20}", key);
+                }
+            }
+        }
+        "remove" => {
+            let name = argument(
+                positional,
+                1,
+                "usage: prtw-pkg trust remove <name> [--db DIR]",
+            )?;
+            keystore::remove_trusted_key(&options.db, name)
+                .map_err(|error| format!("cannot remove trusted key: {error}"))?;
+            println!("removed trusted key {name}");
+        }
+        other => return Err(format!("unknown trust command: {other}")),
     }
     Ok(())
 }

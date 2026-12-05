@@ -7,6 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::pkg::keystore;
 use crate::pkg::manifest::Manifest;
 use crate::pkg::package::{self, DEFAULT_DB, DEFAULT_ROOT};
 use crate::pkg::repository;
@@ -738,4 +739,100 @@ fn install_and_upgrade_by_name() {
 fn sha256sum(path: &Path) -> String {
     let data = fs::read(path).unwrap();
     crate::pkg::sha256::hex(&crate::pkg::sha256::digest(&data))
+}
+
+#[test]
+fn trusted_keys_add_list_remove() {
+    let db = temp_dir("keystore-db");
+    assert!(keystore::list_trusted_keys(&db).unwrap().is_empty());
+
+    keystore::add_trusted_key(&db, "my-key", &"a".repeat(64)).unwrap();
+    let keys = keystore::list_trusted_keys(&db).unwrap();
+    assert_eq!(keys, vec!["my-key"]);
+
+    // Replace an existing key.
+    keystore::add_trusted_key(&db, "my-key", &"b".repeat(64)).unwrap();
+    let keys = keystore::list_trusted_keys(&db).unwrap();
+    assert_eq!(keys, vec!["my-key"]);
+    assert_eq!(
+        keystore::read_trusted_key(&db, "my-key").unwrap(),
+        "b".repeat(64)
+    );
+
+    keystore::remove_trusted_key(&db, "my-key").unwrap();
+    assert!(keystore::list_trusted_keys(&db).unwrap().is_empty());
+
+    // Removing a missing key errors.
+    assert!(keystore::remove_trusted_key(&db, "nope").is_err());
+}
+
+#[test]
+fn trusted_key_invalid_name_or_hex_rejected() {
+    let db = temp_dir("keystore-invalid");
+    assert!(keystore::add_trusted_key(&db, "../evil", &"a".repeat(64)).is_err());
+    assert!(keystore::add_trusted_key(&db, "a/b", &"a".repeat(64)).is_err());
+    assert!(keystore::add_trusted_key(&db, "", &"a".repeat(64)).is_err());
+    assert!(keystore::add_trusted_key(&db, "key", "not-hex").is_err());
+    assert!(keystore::add_trusted_key(&db, "key", &"a".repeat(63)).is_err());
+    assert!(keystore::add_trusted_key(&db, "key", &"a".repeat(65)).is_err());
+}
+
+#[test]
+fn parse_signature_accepts_valid_and_rejects_invalid() {
+    let (name, sig) = keystore::parse_signature(
+        "my-key\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+    )
+    .unwrap();
+    assert_eq!(name, "my-key");
+    assert_eq!(
+        sig,
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
+
+    // Too few lines.
+    assert!(keystore::parse_signature("my-key\n").is_err());
+    // Too many lines.
+    assert!(keystore::parse_signature("my-key\nabcd1234\nextra\n").is_err());
+    // Invalid hex length.
+    assert!(keystore::parse_signature("my-key\nshort\n").is_err());
+}
+
+#[test]
+fn verify_signature_matches_archive() {
+    let db = temp_dir("verify-db");
+    let tmp = temp_dir("verify-tmp");
+
+    // Create a dummy archive and record its hash.
+    let archive = tmp.join("test.prtwpkg");
+    fs::write(&archive, b"fake archive data").unwrap();
+    let hash = sha256sum(&archive);
+
+    // Add a trusted key whose pubkey matches nothing (only key name matters).
+    keystore::add_trusted_key(&db, "my-key", &"a".repeat(64)).unwrap();
+
+    // Write a signature file with the correct hash.
+    let sig = tmp.join("test.prtwpkg.sig");
+    fs::write(&sig, format!("my-key\n{hash}\n")).unwrap();
+    keystore::verify_signature(&db, &archive, &sig).unwrap();
+
+    // Wrong hash fails.
+    let sig_bad = tmp.join("test-bad.prtwpkg.sig");
+    fs::write(
+        &sig_bad,
+        "my-key\n0000000000000000000000000000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    let result = keystore::verify_signature(&db, &archive, &sig_bad);
+    assert!(result.is_err());
+
+    // Unknown key fails.
+    let sig_unknown = tmp.join("test-unknown.prtwpkg.sig");
+    fs::write(&sig_unknown, format!("unknown-key\n{hash}\n")).unwrap();
+    let result = keystore::verify_signature(&db, &archive, &sig_unknown);
+    assert!(result.is_err());
+
+    // Missing signature file fails.
+    let sig_missing = tmp.join("nonexistent.sig");
+    let result = keystore::verify_signature(&db, &archive, &sig_missing);
+    assert!(result.is_err());
 }
