@@ -545,6 +545,11 @@ from the persistent ext4 disk, an installed `hello` survives a reboot.
   numbers and `ifreq`/`rtentry` layouts follow the Linux x86_64 UAPI.
 - **Reproducible.** There are no crates.io dependencies; the build only needs
   `std`.
+- **Users and file ownership.** `/etc/passwd` and `/etc/group` define users and
+  groups (root plus an example `user` with UID/GID 1000). The shell provides
+  `id`, `whoami`, `chmod`, and `chown` builtins. All processes currently run as
+  root (UID 0); true setuid/setgid execution and non-root login shells are a
+  post-v0 goal.
 
 ## Roadmap
 

@@ -11,7 +11,7 @@ use crate::{CYAN, OS_NAME, OS_VERSION, RESET};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -225,6 +225,10 @@ fn dispatch(argv: &[String]) -> Option<io::Result<()>> {
             Ok(())
         }
         "jobs" => cmd_jobs(),
+        "id" => cmd_id(),
+        "whoami" => cmd_whoami(),
+        "chmod" => cmd_chmod(args),
+        "chown" => cmd_chown(args),
         "echo" => {
             println!("{}", args.join(" "));
             Ok(())
@@ -315,6 +319,10 @@ fn cmd_help() {
     println!("  sleep <seconds>      wait for a while");
     println!("  cmd &                run command in the background");
     println!("  jobs                 list background jobs");
+    println!("  id                   show current user and group ids");
+    println!("  whoami               show current user name");
+    println!("  chmod <mode> <file>  change file mode bits");
+    println!("  chown <owner> <file> change file owner (numeric uid:gid)");
     println!("  clear                clear the screen");
     println!("  poweroff | halt | reboot");
     println!("  exit                 exit (PID 1 powers off)");
@@ -335,6 +343,72 @@ fn cmd_jobs() -> io::Result<()> {
             println!("{:<8} {}", job.pid, job.command);
         }
     }
+    Ok(())
+}
+
+fn cmd_id() -> io::Result<()> {
+    let uid = util::name_uid("root").unwrap_or(0);
+    let gid = util::name_gid("root").unwrap_or(0);
+    println!("uid={uid}(root) gid={gid}(root) groups={gid}(root)");
+    Ok(())
+}
+
+fn cmd_whoami() -> io::Result<()> {
+    println!("root");
+    Ok(())
+}
+
+fn cmd_chmod(args: &[String]) -> io::Result<()> {
+    if args.len() < 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: chmod <mode> <file>",
+        ));
+    }
+    let mode = u32::from_str_radix(args[0].as_str(), 8).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid mode: {}", args[0]),
+        )
+    })?;
+    let path = &args[1];
+    fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+fn cmd_chown(args: &[String]) -> io::Result<()> {
+    if args.len() < 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: chown <owner[:group]> <file>",
+        ));
+    }
+    let owner = args[0].as_str();
+    let path = &args[1];
+
+    let (uid, gid) = if owner.contains(':') {
+        let parts: Vec<&str> = owner.splitn(2, ':').collect();
+        let uid = parts[0].parse::<u32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid uid: {}", parts[0]),
+            )
+        })?;
+        let gid = parts[1].parse::<u32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid gid: {}", parts[1]),
+            )
+        })?;
+        (uid, gid)
+    } else {
+        let uid = owner.parse::<u32>().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid uid: {owner}"))
+        })?;
+        (uid, 0)
+    };
+
+    sys::chown(path, uid, gid)?;
     Ok(())
 }
 

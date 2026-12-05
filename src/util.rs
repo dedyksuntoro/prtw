@@ -160,6 +160,30 @@ pub fn gid_name(gid: u32) -> String {
     lookup("/etc/group", gid, 2).unwrap_or_else(|| gid.to_string())
 }
 
+/// Look up a user name in /etc/passwd and return its UID.
+pub fn name_uid(name: &str) -> Option<u32> {
+    let text = fs::read_to_string("/etc/passwd").ok()?;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if !fields.is_empty() && fields[0] == name {
+            return fields[2].parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+/// Look up a group name in /etc/group and return its GID.
+pub fn name_gid(name: &str) -> Option<u32> {
+    let text = fs::read_to_string("/etc/group").ok()?;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if !fields.is_empty() && fields[0] == name {
+            return fields[2].parse::<u32>().ok();
+        }
+    }
+    None
+}
+
 fn lookup(path: &str, id: u32, id_field: usize) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
     for line in text.lines() {

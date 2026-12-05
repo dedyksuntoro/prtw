@@ -37,6 +37,8 @@ const SYS_KILL: usize = 62;
 const SYS_GETPID: usize = 39;
 #[allow(dead_code)]
 const SYS_GETPPID: usize = 110;
+#[allow(dead_code)]
+const SYS_CHOWN: usize = 102;
 
 pub const MS_NOSUID: usize = 1 << 1;
 pub const MS_NODEV: usize = 1 << 2;
@@ -531,4 +533,18 @@ pub fn getpid() -> i32 {
 #[allow(dead_code)]
 pub fn getppid() -> i32 {
     unsafe { syscall0(SYS_GETPPID) as i32 }
+}
+
+/// chown(2): change file owner and group.
+#[allow(dead_code)]
+pub fn chown(path: &str, uid: u32, gid: u32) -> io::Result<()> {
+    let cpath = CString::new(path).map_err(|_| invalid("path contains NUL"))?;
+    check(unsafe {
+        syscall3(
+            SYS_CHOWN,
+            cpath.as_ptr() as usize,
+            uid as usize,
+            gid as usize,
+        )
+    })
 }
