@@ -443,6 +443,35 @@ manifest. All payload hashes are verified before any file is written.
 location (useful for tests). Defaults are `/usr/local` and
 `/var/lib/prtw-pkg`.
 
+## Demo: bundled hello package
+
+The initramfs ships `hello-1.0.0.prtwpkg` at `/usr/share/prtw-pkg/`. With a
+fresh ext4 data disk, the full flow inside PRTW looks like this:
+
+```text
+[  OK  ] mount /persist (/dev/vda, ext4)
+[  OK  ] bind /usr/local -> /persist/usr/local
+[  OK  ] bind /var/lib/prtw-pkg -> /persist/var/lib/prtw-pkg
+no packages installed
+prtw-pkg install /usr/share/prtw-pkg/hello-1.0.0.prtwpkg
+installed hello 1.0.0 (2 files) into /usr/local
+prtw-pkg list
+NAME                     VERSION          FILES
+hello                    1.0.0            2
+hello
+Hello from PRTW!
+prtw-pkg remove hello
+removed hello (2 files removed, 0 kept)
+prtw-pkg list
+no packages installed
+[    5.772550] reboot: Power down
+```
+
+Build with `make busybox` so BusyBox's `/bin/sh` is available (the `hello`
+payload is a shell script), then boot with `make run` or `make run-iso` and type
+the commands above at the `prtw` prompt. Because `/usr/local` is bind-mounted
+from the persistent ext4 disk, an installed `hello` survives a reboot.
+
 ### v0 limitations
 
 - No remote repository or signature verification yet; packages are local files.
