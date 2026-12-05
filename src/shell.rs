@@ -14,12 +14,52 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// `WNOHANG` for `wait4`: poll without blocking.
+const WNOHANG: i32 = 1;
+
+/// A background job started with `&`.
+struct Job {
+    pid: i32,
+    command: String,
+}
+
+/// Background jobs started by the shell. PRTW is single-threaded, so a plain
+/// mutex is enough to share the table between the prompt loop and job reaping.
+static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+
+/// Reap any background jobs that have finished, printing a short notice.
+fn reap_background_jobs() {
+    let mut jobs = JOBS.lock().unwrap();
+    let mut index = 0;
+    while index < jobs.len() {
+        let reaped = match sys::wait4(jobs[index].pid, WNOHANG) {
+            Ok((pid, _)) if pid > 0 => pid,
+            Ok((0, _)) => {
+                index += 1;
+                continue;
+            }
+            Ok(_) => {
+                index += 1;
+                continue;
+            }
+            Err(_) => {
+                // ECHILD or similar: already gone.
+                jobs.remove(index);
+                continue;
+            }
+        };
+        let command = jobs.remove(index).command;
+        println!("[{reaped}] Done {command}");
+    }
+}
 
 pub fn run() {
     println!();
     loop {
+        reap_background_jobs();
         print!("{}", prompt());
         let _ = io::stdout().flush();
 
@@ -184,6 +224,7 @@ fn dispatch(argv: &[String]) -> Option<io::Result<()>> {
             cmd_help();
             Ok(())
         }
+        "jobs" => cmd_jobs(),
         "echo" => {
             println!("{}", args.join(" "));
             Ok(())
@@ -272,6 +313,8 @@ fn cmd_help() {
     println!("  uptime               system uptime");
     println!("  prtwfetch            system summary");
     println!("  sleep <seconds>      wait for a while");
+    println!("  cmd &                run command in the background");
+    println!("  jobs                 list background jobs");
     println!("  clear                clear the screen");
     println!("  poweroff | halt | reboot");
     println!("  exit                 exit (PID 1 powers off)");
@@ -279,6 +322,20 @@ fn cmd_help() {
     println!("Other commands are looked up in PATH (/usr/local/bin, /bin, /usr/bin, ...).");
     println!("Packages: prtw-pkg install <file>, list, files <name>, remove <name>.");
     println!("Run 'make busybox' before building to add BusyBox applets.");
+}
+
+fn cmd_jobs() -> io::Result<()> {
+    let jobs = JOBS.lock().unwrap();
+    if jobs.is_empty() {
+        println!("no background jobs");
+    } else {
+        let header = format!("{:<8} {}", "PID", "COMMAND");
+        println!("{header}");
+        for job in jobs.iter() {
+            println!("{:<8} {}", job.pid, job.command);
+        }
+    }
+    Ok(())
 }
 
 fn cmd_pwd() -> io::Result<()> {
@@ -1004,33 +1061,75 @@ fn cmd_sleep(args: &[String]) -> io::Result<()> {
 }
 
 fn exec_external(argv: &[String]) -> io::Result<()> {
+    // A trailing `&` runs the command in the background.
+    let (argv, background) = if argv.last() == Some(&"&".to_string()) {
+        (argv[..argv.len() - 1].to_vec(), true)
+    } else {
+        (argv.to_vec(), false)
+    };
+    if argv.is_empty() {
+        return Ok(());
+    }
+
     let command = &argv[0];
     let args = &argv[1..];
 
-    if command.contains('/') {
-        return run_program(Path::new(command), args);
+    let path = if command.contains('/') {
+        Path::new(command).to_path_buf()
+    } else {
+        let path_env =
+            env::var("PATH").unwrap_or_else(|_| "/bin:/usr/bin:/sbin:/usr/sbin".to_string());
+        let mut found = None;
+        for dir in path_env.split(':') {
+            if dir.is_empty() {
+                continue;
+            }
+            let candidate = Path::new(dir).join(command);
+            if candidate.is_file() {
+                found = Some(candidate);
+                break;
+            }
+        }
+        found.unwrap_or_else(|| Path::new(command).to_path_buf())
+    };
+
+    if !path.is_file() && !command.contains('/') {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "command not found"));
     }
 
-    let path = env::var("PATH").unwrap_or_else(|_| "/bin:/usr/bin:/sbin:/usr/sbin".to_string());
-    for dir in path.split(':') {
-        if dir.is_empty() {
-            continue;
-        }
-        let candidate = Path::new(dir).join(command);
-        if candidate.is_file() {
-            return run_program(&candidate, args);
-        }
-    }
+    let mut exec_args: Vec<&str> = vec![command];
+    exec_args.extend(args.iter().map(String::as_str));
 
-    Err(io::Error::new(io::ErrorKind::NotFound, "command not found"))
-}
-
-fn run_program(path: &Path, args: &[String]) -> io::Result<()> {
-    let status = Command::new(path).args(args).status()?;
-    if !status.success() {
-        if let Some(code) = status.code() {
-            eprintln!("prtw: {} exited with status {code}", path.display());
+    match sys::fork() {
+        Ok(0) => {
+            // Child: replace ourselves with the program.
+            if let Err(error) = sys::execve(path.to_str().unwrap_or(command), &exec_args) {
+                eprintln!("prtw: {command}: {error}");
+            }
+            std::process::exit(127);
         }
+        Ok(pid) => {
+            // Parent.
+            if background {
+                JOBS.lock().unwrap().push(Job {
+                    pid,
+                    command: argv.join(" "),
+                });
+                println!("[{pid}] {}", argv.join(" "));
+                Ok(())
+            } else {
+                match sys::wait4(pid, 0) {
+                    Ok((_reaped, status)) => {
+                        if status != 0 {
+                            let code = (status >> 8) & 0xFF;
+                            eprintln!("prtw: {command} exited with status {code}");
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+                Ok(())
+            }
+        }
+        Err(error) => Err(error),
     }
-    Ok(())
 }

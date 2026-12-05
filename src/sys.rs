@@ -7,6 +7,7 @@
 
 use std::ffi::CString;
 use std::io;
+use std::os::raw::c_char;
 
 const SYS_CLOSE: usize = 3;
 const SYS_POLL: usize = 7;
@@ -26,6 +27,17 @@ const SYS_REBOOT: usize = 169;
 const SYS_SETHOSTNAME: usize = 170;
 const SYS_SYNC: usize = 162;
 
+/// Process management syscalls (x86_64).
+const SYS_FORK: usize = 57;
+const SYS_EXECVE: usize = 59;
+const SYS_WAIT4: usize = 61;
+#[allow(dead_code)]
+const SYS_KILL: usize = 62;
+#[allow(dead_code)]
+const SYS_GETPID: usize = 39;
+#[allow(dead_code)]
+const SYS_GETPPID: usize = 110;
+
 pub const MS_NOSUID: usize = 1 << 1;
 pub const MS_NODEV: usize = 1 << 2;
 pub const MS_NOEXEC: usize = 1 << 3;
@@ -37,6 +49,19 @@ const LINUX_REBOOT_MAGIC2: usize = 672_274_793; // 0x28121969
 pub const RESTART: usize = 0x0123_4567;
 pub const HALT: usize = 0xcdef_0123;
 pub const POWER_OFF: usize = 0x4321_fedc;
+
+#[inline]
+unsafe fn syscall0(nr: usize) -> isize {
+    let ret: isize;
+    core::arch::asm!(
+        "syscall",
+        inlateout("rax") nr as isize => ret,
+        lateout("rcx") _,
+        lateout("r11") _,
+        options(nostack),
+    );
+    ret
+}
 
 #[inline]
 unsafe fn syscall1(nr: usize, a1: usize) -> isize {
@@ -401,4 +426,109 @@ fn field(buf: &[u8]) -> String {
 /// reboot(2). A successful call never returns.
 pub fn reboot(cmd: usize) -> io::Result<()> {
     check(unsafe { syscall4(SYS_REBOOT, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, cmd, 0) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fork_and_wait4_reap_child() {
+        match fork().unwrap() {
+            0 => std::process::exit(42),
+            pid => {
+                let (reaped, status) = wait4(pid, 0).unwrap();
+                assert_eq!(reaped, pid);
+                assert_eq!((status >> 8) & 0xFF, 42);
+            }
+        }
+    }
+
+    #[test]
+    fn execve_runs_true_with_exit_zero() {
+        match fork().unwrap() {
+            0 => {
+                let _ = execve("/bin/true", &["true"]);
+                std::process::exit(127);
+            }
+            pid => {
+                let (reaped, status) = wait4(pid, 0).unwrap();
+                assert_eq!(reaped, pid);
+                assert_eq!(status & 0x7F, 0); // not killed by a signal
+                assert_eq!((status >> 8) & 0xFF, 0); // /bin/true exits 0
+            }
+        }
+    }
+}
+
+/// fork(2): create a child process. Returns the child pid to the parent and 0
+/// to the child.
+pub fn fork() -> io::Result<i32> {
+    let ret = unsafe { syscall0(SYS_FORK) };
+    if ret < 0 {
+        Err(io::Error::from_raw_os_error((-ret) as i32))
+    } else {
+        Ok(ret as i32)
+    }
+}
+
+/// execve(2): replace the current process image. On success this never returns;
+/// only an error is returned as `Err`.
+pub fn execve(path: &str, args: &[&str]) -> io::Result<()> {
+    let cpath = CString::new(path).map_err(|_| invalid("path contains NUL"))?;
+    let mut cargs = Vec::with_capacity(args.len() + 1);
+    for arg in args {
+        cargs.push(CString::new(*arg).map_err(|_| invalid("argument contains NUL"))?);
+    }
+    let mut argv: Vec<*const c_char> = cargs.iter().map(|s| s.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    let ret = unsafe {
+        syscall3(
+            SYS_EXECVE,
+            cpath.as_ptr() as usize,
+            argv.as_ptr() as usize,
+            0, // envp: inherit current environment
+        )
+    };
+    // execve only returns on failure.
+    check(ret)
+}
+
+/// wait4(2): wait for a child process to change state. Returns the reaped
+/// child pid and its exit status, or an error (e.g. ECHILD when there are no
+/// children).
+pub fn wait4(pid: i32, options: i32) -> io::Result<(i32, i32)> {
+    let mut status: i32 = 0;
+    let ret = unsafe {
+        syscall4(
+            SYS_WAIT4,
+            pid as usize,
+            &mut status as *mut i32 as usize,
+            options as usize,
+            0, // rusage: not collected
+        )
+    };
+    if ret < 0 {
+        Err(io::Error::from_raw_os_error((-ret) as i32))
+    } else {
+        Ok((ret as i32, status))
+    }
+}
+
+/// kill(2): send a signal to a process.
+#[allow(dead_code)]
+pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
+    check(unsafe { syscall2(SYS_KILL, pid as usize, sig as usize) })
+}
+
+/// getpid(2): the caller's process id.
+#[allow(dead_code)]
+pub fn getpid() -> i32 {
+    unsafe { syscall0(SYS_GETPID) as i32 }
+}
+
+/// getppid(2): the caller's parent process id.
+#[allow(dead_code)]
+pub fn getppid() -> i32 {
+    unsafe { syscall0(SYS_GETPPID) as i32 }
 }
