@@ -104,6 +104,7 @@ pub fn write(entries: &[Entry]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
 
     for entry in entries {
+        validate_write_path(&entry.path)?;
         let block = header(&entry.path, entry.mode, entry.data.len() as u64, b'0')?;
         out.extend_from_slice(&block);
         out.extend_from_slice(&entry.data);
@@ -181,6 +182,22 @@ fn verify_checksum(block: &[u8]) -> io::Result<()> {
     copy[148..156].fill(b' ');
     if stored != checksum(&copy) {
         return Err(invalid("tar header checksum mismatch".to_string()));
+    }
+    Ok(())
+}
+
+/// Validate a path before it is written into an archive. Paths must be relative,
+/// non-empty, and free of `..` or `.` components so an archive can never escape
+/// its extraction root.
+fn validate_write_path(path: &str) -> io::Result<()> {
+    if path.is_empty() || path.starts_with('/') {
+        return Err(invalid(format!("unsafe path in tar archive: {path}")));
+    }
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(invalid(format!("unsafe path in tar archive: {path}")));
     }
     Ok(())
 }

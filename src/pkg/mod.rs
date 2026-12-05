@@ -8,3 +8,6 @@ pub mod manifest;
 pub mod package;
 pub mod sha256;
 pub mod tar;
+
+#[cfg(test)]
+mod tests;
