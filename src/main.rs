@@ -215,21 +215,24 @@ fn load_kernel_modules() {
     }
 }
 
-fn find_data_device() -> Option<&'static str> {
-    const CANDIDATES: [&str; 6] = [
-        "/dev/vda", "/dev/vdb", "/dev/sda", "/dev/sdb", "/dev/hda", "/dev/hdb",
-    ];
-
-    for _ in 0..50 {
-        for device in CANDIDATES {
-            if Path::new(device).exists() {
-                return Some(device);
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    None
-}
+/// Whole disks are preferred over partitions so a dedicated data disk created
+/// by `make disk` (`/dev/vda`, for example) wins over a partition. The
+/// partition entries let `scripts/install-disk.sh` reuse its single ext4 root
+/// partition (`/dev/vda1`) as the persistent data disk.
+const DATA_DEVICES: [&str; 12] = [
+    "/dev/vda",
+    "/dev/vdb",
+    "/dev/sda",
+    "/dev/sdb",
+    "/dev/hda",
+    "/dev/hdb",
+    "/dev/vda1",
+    "/dev/vdb1",
+    "/dev/sda1",
+    "/dev/sdb1",
+    "/dev/hda1",
+    "/dev/hdb1",
+];
 
 /// Mount the data disk and expose its directories as the writable parts of
 /// the system. The initramfs stays the immutable system image; /etc, /home,
@@ -239,43 +242,62 @@ fn mount_persistent_storage() {
     let _ = fs::create_dir_all("/persist");
     load_kernel_modules();
 
-    let Some(device) = find_data_device() else {
-        warn_line("data disk not found; running in temporary mode");
-        return;
-    };
-
     let vfat_options = "rw,uid=0,gid=0,dmask=0022,fmask=0133,iocharset=utf8";
-    let candidates: [(&str, Option<&str>); 3] = [
+    let filesystems: [(&str, Option<&str>); 3] = [
         ("ext4", None),
         ("vfat", Some(vfat_options)),
         ("msdos", Some(vfat_options)),
     ];
-    let mut mounted: Option<&str> = None;
-    let mut last_error = None;
 
-    for &(fstype, options) in &candidates {
-        match sys::mount(
-            device,
-            "/persist",
-            fstype,
-            sys::MS_NOSUID | sys::MS_NODEV,
-            options,
-        ) {
-            Ok(()) => {
-                mounted = Some(fstype);
+    let mut mounted: Option<(&str, &str)> = None;
+    let mut last_error: Option<String> = None;
+    let mut saw_device = false;
+
+    // Wait for the device (or, on installed disks, its partition) to appear in
+    // devtmpfs. A whole disk with a partition table fails to mount, so every
+    // candidate is tried before waiting and starting over.
+    for _ in 0..50 {
+        for device in DATA_DEVICES {
+            if !Path::new(device).exists() {
+                continue;
+            }
+            saw_device = true;
+            for &(fstype, options) in &filesystems {
+                match sys::mount(
+                    device,
+                    "/persist",
+                    fstype,
+                    sys::MS_NOSUID | sys::MS_NODEV,
+                    options,
+                ) {
+                    Ok(()) => {
+                        mounted = Some((device, fstype));
+                        break;
+                    }
+                    Err(error) => {
+                        last_error = Some(format!("{device} as {fstype}: {error}"));
+                    }
+                }
+            }
+            if mounted.is_some() {
                 break;
             }
-            Err(error) => last_error = Some(error),
         }
+        if mounted.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    let Some(fstype) = mounted else {
-        fail_line(&format!(
-            "mount /persist ({device}): {}",
-            last_error
-                .map(|error| error.to_string())
-                .unwrap_or_else(|| "failed".to_string())
-        ));
+    let Some((device, fstype)) = mounted else {
+        if saw_device {
+            fail_line(&format!(
+                "mount /persist: {}",
+                last_error.unwrap_or_else(|| "failed".to_string())
+            ));
+        } else {
+            warn_line("data disk not found; running in temporary mode");
+        }
         return;
     };
     ok_line(&format!("mount /persist ({device}, {fstype})"));

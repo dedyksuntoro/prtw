@@ -139,6 +139,11 @@ The installed disk boots directly in QEMU:
 qemu-system-x86_64 -drive file=prtw.img,if=virtio,format=raw -serial stdio
 ```
 
+The installer puts the kernel and initramfs on the single ext4 partition and
+uses that same partition as the persistent data disk (see
+[Persistent storage](#persistent-storage)). Installed packages and changes in
+`/etc`, `/home`, `/root`, `/var/log`, and `/usr/local` survive reboots.
+
 `make install-disk` needs root because it creates a partition table,
 formats ext4, and installs GRUB. UEFI GRUB is installed when the host
 toolchain supports it; otherwise only the BIOS target is written.
@@ -208,6 +213,12 @@ as defaults; files already on the disk are never overwritten. The package
 database (`/var/lib/prtw-pkg`) and install prefix (`/usr/local`) are created
 automatically. Everything else (`/tmp`, `/run`, the rest of the filesystem)
 stays temporary because it lives in RAM.
+
+A dedicated data disk uses the whole device (`/dev/vda`). On a disk installed
+with `make install-disk`, the whole device has a partition table, so PID 1
+falls back to the first partition (`/dev/vda1`) and uses the installed ext4
+root partition as `/persist`. The installed system therefore keeps the same
+persistence guarantees without a second disk.
 
 ```text
 persist                  # show data disk and bind mount status
@@ -313,6 +324,9 @@ Data disk filesystems:
 | `rm [-r] <path>` | remove files/directories |
 | `cp <source> <dest>` | copy a file |
 | `mv <source> <dest>` | move a file |
+| `id`, `whoami` | current user and group |
+| `chmod <mode> <file>` | change file mode bits |
+| `chown <uid[:gid]> <file>` | change file owner |
 | `uname [-a]` | kernel identity from the `uname(2)` syscall |
 | `hostname` | host name |
 | `date` | UTC time |
@@ -329,7 +343,10 @@ Data disk filesystems:
 | `sync` | flush data to disk |
 | `uptime` | system uptime |
 | `prtwfetch` | system summary |
+| `fbinfo` | framebuffer metadata (if a framebuffer is present) |
 | `sleep <seconds>` | wait |
+| `cmd &` | run a command in the background |
+| `jobs` | list background jobs |
 | `clear` | clear the screen |
 | `poweroff`, `halt`, `reboot` | `reboot(2)` syscall |
 | `exit` | leave; PID 1 powers the system off |
@@ -345,8 +362,10 @@ echo again >> /tmp/notes.txt    # append to a file
 cat < /tmp/notes.txt            # stdin from a file (for external programs)
 ```
 
-Pipes (`|`), wildcards, and job control are not implemented. Use the BusyBox
-shell (`sh`) when you need them.
+Appending `&` to a command runs it in the background; `jobs` lists the
+background jobs and finished jobs are reported before the next prompt. Pipes
+(`|`), wildcards, and full terminal job control (`fg`, `bg`, `Ctrl-Z`) are not
+implemented. Use the BusyBox shell (`sh`) when you need them.
 
 ## Quick customization
 
@@ -548,12 +567,12 @@ from the persistent ext4 disk, an installed `hello` survives a reboot.
 - **Users and file ownership.** `/etc/passwd` and `/etc/group` define users and
   groups (root plus an example `user` with UID/GID 1000). The shell provides
   `id`, `whoami`, `chmod`, and `chown` builtins. All processes currently run as
-  root (UID 0); true setuid/setgid execution and non-root login shells are a
-  post-v0 goal.
+  root (UID 0) and `id`/`whoami` report that; ownership metadata can be set, but
+  true setuid/setgid execution and non-root login shells are still planned.
 - **Graphics (framebuffer).** The shell provides an `fbinfo` builtin that
   reports kernel framebuffer metadata from `/sys/class/graphics/fb0` (if a
   framebuffer driver is loaded). Drawing to the framebuffer, virtual terminals,
-  and a graphical shell are post-v0 goals.
+  and a graphical shell are still planned.
 
 ## Roadmap
 
@@ -567,11 +586,13 @@ from the persistent ext4 disk, an installed `hello` survives a reboot.
 5. **Done** — ext4 data disk with `/usr/local` as the writable install prefix.
 6. **Done** — `prtw-pkg` v0: manifests, per-file SHA-256, pack/install/remove/
    list, and an installed-files database.
-7. **Next** — repository index, upgrades, dependencies, signatures, then
-   `fork`/`exec`/`wait`, job control, and non-root users.
-8. **Graphics** — framebuffer/VT, then a minimal Wayland compositor.
-9. **Distribution** — disk installer, service management, and images for real
-   hardware.
+7. **Done** — repository index and install-by-name, dependency resolution,
+   upgrades, signature verification, then `fork`/`exec`/`wait` with background
+   jobs, file ownership, and the `id`/`whoami`/`chmod`/`chown` builtins.
+8. **In progress** — framebuffer metadata via `fbinfo`; drawing, virtual
+   terminals, and then a minimal Wayland compositor are next.
+9. **In progress** — disk installer done; service management and images for
+   real hardware remain.
 
 ## License
 

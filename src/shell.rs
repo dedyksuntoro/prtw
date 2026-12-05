@@ -434,9 +434,8 @@ fn cmd_fbinfo() -> io::Result<()> {
     println!("Framebuffer device: fb0");
     println!("  name       : {}", read("name"));
     println!(
-        "  size       : {} x {}",
-        read("virtual_size"),
-        read("virtual_size")
+        "  size       : {}",
+        read("virtual_size").replace(',', " x ")
     );
     println!("  bits/pixel : {}", read("bits_per_pixel"));
     println!("  red        : {}", read("red"));
@@ -446,7 +445,7 @@ fn cmd_fbinfo() -> io::Result<()> {
         println!("  device     : /dev/fb0 present");
     }
     println!();
-    println!("Graphical output via framebuffer is a post-v0 goal. This command only");
+    println!("Graphical output via framebuffer is still planned. This command only");
     println!("reports kernel framebuffer metadata; PRTW does not yet draw to it.");
     Ok(())
 }

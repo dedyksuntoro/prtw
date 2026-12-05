@@ -20,6 +20,7 @@ cd "$(dirname "$0")/.."
 KERNEL="${PRTW_KERNEL:-kernel/vmlinuz}"
 INITRD="${PRTW_INITRD:-build/prtw-initramfs.cpio.gz}"
 TARGET="${1:-}"
+ORIGINAL_TARGET="$TARGET"
 
 if [[ -z "$TARGET" ]]; then
   echo "Usage: $0 <target-disk-or-image>" >&2
@@ -130,5 +131,5 @@ if [[ -n "$LOOP_DEV" ]]; then
   LOOP_DEV=""
 fi
 
-echo "Install complete. Boot from $TARGET with QEMU:"
-echo "  qemu-system-x86_64 -drive file=$TARGET,if=virtio,format=raw -serial stdio"
+echo "Install complete. Boot from $ORIGINAL_TARGET with QEMU:"
+echo "  qemu-system-x86_64 -drive file=$ORIGINAL_TARGET,if=virtio,format=raw -serial stdio"
