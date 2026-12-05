@@ -9,6 +9,8 @@
 mod pkg;
 
 use pkg::package::{self, DEFAULT_DB, DEFAULT_ROOT};
+use pkg::repository;
+use pkg::sha256;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,13 +20,21 @@ const USAGE: &str = "\
 prtw-pkg - PRTW package manager
 
 Usage:
+  prtw-pkg install <name> [--root DIR] [--db DIR]
+                          install a package by name from a configured repository
   prtw-pkg install <package.prtwpkg> [--root DIR] [--db DIR]
+                          verify and install an archive below the install prefix
   prtw-pkg remove <name> [--root DIR] [--db DIR]
-  prtw-pkg list [--db DIR]
-  prtw-pkg files <name> [--db DIR]
-  prtw-pkg info <package.prtwpkg>
-  prtw-pkg verify <package.prtwpkg>
-  prtw-pkg pack <source-dir> [-o <package.prtwpkg>]
+                          remove recorded files; keep modified ones
+  prtw-pkg list [--db DIR]                          list installed packages
+  prtw-pkg files <name> [--db DIR]                  list the files of an installed package
+  prtw-pkg info <package.prtwpkg>                   show a package manifest
+  prtw-pkg verify <package.prtwpkg>                 verify the archive and payload checksums
+  prtw-pkg pack <source-dir> [-o <package.prtwpkg>] create an archive from a source directory
+  prtw-pkg search <query> [--db DIR]                search configured repositories
+  prtw-pkg repo add <name> <url> [--db DIR]         add or replace a repository
+  prtw-pkg repo list [--db DIR]                     list configured repositories
+  prtw-pkg repo remove <name> [--db DIR]            remove a repository
 
 Options:
   --root DIR      installation prefix (default: /usr/local)
@@ -37,6 +47,7 @@ A package source directory contains:
   manifest        name, version, description
   files/          payload, installed below the install prefix
 
+A repository index lists packages with name, version, url, and sha256.
 The archive checksum is written next to the package as <package>.sha256.
 ";
 
@@ -108,6 +119,8 @@ fn run() -> Result<(), String> {
         "files" => files(&positional, &options),
         "info" => info(&positional),
         "verify" | "check" => verify(&positional),
+        "search" => search(&positional, &options),
+        "repo" => repo(&positional, &options),
         "help" => {
             print!("{USAGE}");
             Ok(())
@@ -154,10 +167,10 @@ fn pack(positional: &[String], options: &Options) -> Result<(), String> {
 }
 
 fn install(positional: &[String], options: &Options) -> Result<(), String> {
-    let path = argument(
+    let ident = argument(
         positional,
         0,
-        "usage: prtw-pkg install <package.prtwpkg> [--root DIR] [--db DIR]",
+        "usage: prtw-pkg install <name|package.prtwpkg> [--root DIR] [--db DIR]",
     )?;
     if options.root == Path::new(DEFAULT_ROOT) && !is_mounted(DEFAULT_ROOT) {
         eprintln!(
@@ -165,8 +178,12 @@ fn install(positional: &[String], options: &Options) -> Result<(), String> {
              installed files will disappear on reboot"
         );
     }
-    let report = package::install(Path::new(path), &options.root, &options.db)
-        .map_err(|error| format!("install failed: {error}"))?;
+    let report = if Path::new(ident).exists() {
+        package::install(Path::new(ident), &options.root, &options.db)
+            .map_err(|error| format!("install failed: {error}"))?
+    } else {
+        install_by_name(ident, &options.root, &options.db)?
+    };
     println!(
         "installed {} {} ({} files) into {}",
         report.name,
@@ -175,6 +192,28 @@ fn install(positional: &[String], options: &Options) -> Result<(), String> {
         options.root.display()
     );
     Ok(())
+}
+
+fn install_by_name(name: &str, root: &Path, db: &Path) -> Result<package::InstallReport, String> {
+    let repo = repository::load_repository(db)
+        .map_err(|error| format!("cannot load repository: {error}"))?;
+    let entry = repository::find_package(&repo.entries, name)
+        .ok_or_else(|| format!("package {name} not found in any repository"))?;
+    let tmp = db.join("downloads");
+    fs::create_dir_all(&tmp).map_err(|error| format!("cannot create download dir: {error}"))?;
+    let archive = tmp.join(format!("{}-{}.prtwpkg", name, entry.version));
+    repository::fetch_package(&entry.url, &archive)
+        .map_err(|error| format!("cannot fetch {name}: {error}"))?;
+    if let Some(expected) = &entry.sha256 {
+        let data = fs::read(&archive).map_err(|error| format!("cannot read archive: {error}"))?;
+        let actual = sha256::hex(&sha256::digest(&data));
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!(
+                "checksum mismatch for {name}: expected {expected}, got {actual}"
+            ));
+        }
+    }
+    package::install(&archive, root, db).map_err(|error| format!("install failed: {error}"))
 }
 
 fn remove(positional: &[String], options: &Options) -> Result<(), String> {
@@ -243,6 +282,72 @@ fn verify(positional: &[String]) -> Result<(), String> {
         package.manifest.version,
         package.manifest.files.len()
     );
+    Ok(())
+}
+
+fn search(positional: &[String], options: &Options) -> Result<(), String> {
+    let query = argument(positional, 0, "usage: prtw-pkg search <query> [--db DIR]")?;
+    let repo = repository::load_repository(&options.db)
+        .map_err(|error| format!("cannot load repository: {error}"))?;
+    let results = repository::search(&repo.entries, query);
+    if results.is_empty() {
+        println!("no packages matching {query}");
+        return Ok(());
+    }
+    println!("{:<24} {:<16} DESCRIPTION", "NAME", "VERSION");
+    for entry in results {
+        println!(
+            "{:<24} {:<16} {}",
+            entry.name, entry.version, entry.description
+        );
+    }
+    Ok(())
+}
+
+fn repo(positional: &[String], options: &Options) -> Result<(), String> {
+    let sub = positional.first().map(String::as_str).ok_or_else(|| {
+        "usage: prtw-pkg repo add <name> <url> | repo list | repo remove <name>".to_string()
+    })?;
+    match sub {
+        "add" => {
+            let name = argument(
+                positional,
+                1,
+                "usage: prtw-pkg repo add <name> <url> [--db DIR]",
+            )?;
+            let url = argument(
+                positional,
+                2,
+                "usage: prtw-pkg repo add <name> <url> [--db DIR]",
+            )?;
+            repository::add_repo(&options.db, name, url)
+                .map_err(|error| format!("cannot add repository: {error}"))?;
+            println!("added repository {name} ({url})");
+        }
+        "list" => {
+            let repos = repository::list_repos(&options.db)
+                .map_err(|error| format!("cannot list repositories: {error}"))?;
+            if repos.is_empty() {
+                println!("no repositories configured");
+            } else {
+                println!("{:<20} URL", "NAME");
+                for repo in repos {
+                    println!("{:<20} {}", repo.name, repo.url);
+                }
+            }
+        }
+        "remove" => {
+            let name = argument(
+                positional,
+                1,
+                "usage: prtw-pkg repo remove <name> [--db DIR]",
+            )?;
+            repository::remove_repo(&options.db, name)
+                .map_err(|error| format!("cannot remove repository: {error}"))?;
+            println!("removed repository {name}");
+        }
+        other => return Err(format!("unknown repo command: {other}")),
+    }
     Ok(())
 }
 

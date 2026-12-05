@@ -6,6 +6,7 @@
 
 pub mod manifest;
 pub mod package;
+pub mod repository;
 pub mod sha256;
 pub mod tar;
 

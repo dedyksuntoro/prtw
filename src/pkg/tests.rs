@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::pkg::manifest::Manifest;
 use crate::pkg::package::{self, DEFAULT_DB, DEFAULT_ROOT};
+use crate::pkg::repository;
 use crate::pkg::sha256;
 use crate::pkg::tar::{self, Entry};
 
@@ -382,4 +383,137 @@ fn pack_output_is_deterministic() {
     let second = package::create(&source, Some(&root.join("b.prtwpkg"))).unwrap();
     assert_eq!(first.checksum, second.checksum);
     assert_eq!(first.manifest.files.len(), 2);
+}
+
+#[test]
+fn repository_add_list_remove() {
+    let db = temp_dir("repo-db");
+    assert!(repository::list_repos(&db).unwrap().is_empty());
+
+    repository::add_repo(&db, "example", "/packages/index").unwrap();
+    let repos = repository::list_repos(&db).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].name, "example");
+    assert_eq!(repos[0].url, "/packages/index");
+
+    // Replace an existing repo.
+    repository::add_repo(&db, "example", "/other/index").unwrap();
+    let repos = repository::list_repos(&db).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].url, "/other/index");
+
+    repository::remove_repo(&db, "example").unwrap();
+    assert!(repository::list_repos(&db).unwrap().is_empty());
+
+    // Removing a missing repo errors.
+    assert!(repository::remove_repo(&db, "nope").is_err());
+}
+
+#[test]
+fn repository_invalid_name_rejected() {
+    let db = temp_dir("repo-invalid");
+    assert!(repository::add_repo(&db, "../evil", "/x").is_err());
+    assert!(repository::add_repo(&db, "a/b", "/x").is_err());
+    assert!(repository::add_repo(&db, "", "/x").is_err());
+}
+
+#[test]
+fn parse_index_handles_records_and_comments() {
+    let text = "# a comment\n\nname=hello\nversion=1.0.0\ndescription=Hi\nurl=/pkg/hello.prtwpkg\nsha256=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\n\nname=other\nversion=2.0.0\ndescription=There\nurl=/pkg/other.prtwpkg\n";
+    let entries = repository::parse_index(text).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name, "hello");
+    assert_eq!(entries[0].version, "1.0.0");
+    assert_eq!(entries[0].description, "Hi");
+    assert_eq!(entries[0].url, "/pkg/hello.prtwpkg");
+    assert_eq!(
+        entries[0].sha256,
+        Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string())
+    );
+    assert_eq!(entries[1].name, "other");
+    assert_eq!(entries[1].sha256, None);
+}
+
+#[test]
+fn parse_index_requires_name_and_version() {
+    // A record without a name identifies nothing, so it is skipped.
+    let entries = repository::parse_index("version=1.0.0\nurl=/x\n").unwrap();
+    assert_eq!(entries.len(), 0);
+    // A record without a version or url is malformed.
+    assert!(repository::parse_index("name=hello\nurl=/x\n").is_err());
+    assert!(repository::parse_index("name=hello\nversion=1.0.0\n").is_err());
+}
+
+#[test]
+fn compare_versions_orders_correctly() {
+    use std::cmp::Ordering;
+    assert_eq!(
+        repository::compare_versions("1.0.0", "1.0.0"),
+        Ordering::Equal
+    );
+    assert_eq!(
+        repository::compare_versions("1.0.0", "1.0.1"),
+        Ordering::Less
+    );
+    assert_eq!(
+        repository::compare_versions("1.0.1", "1.0.0"),
+        Ordering::Greater
+    );
+    assert_eq!(
+        repository::compare_versions("1.10.0", "1.2.0"),
+        Ordering::Greater
+    );
+    assert_eq!(repository::compare_versions("1.2", "1.2.0"), Ordering::Less);
+}
+
+#[test]
+fn search_and_find_package() {
+    let db = temp_dir("search-db");
+    repository::add_repo(&db, "example", "/packages/index").unwrap();
+
+    // Write an index file for the repo.
+    let index_path = db.join("repos").join("example");
+    // repo url is /packages/index, but load_index reads that path. Point url at
+    // a temp file instead for a self-contained test.
+    repository::remove_repo(&db, "example").unwrap();
+    let idx = temp_dir("index").join("index");
+    write(
+        &idx,
+        "name=hello\nversion=1.0.0\ndescription=A\nurl=/pkg/hello.prtwpkg\n\nname=world\nversion=2.0.0\ndescription=B\nurl=/pkg/world.prtwpkg\n".as_bytes(),
+    );
+    repository::add_repo(&db, "example", idx.to_str().unwrap()).unwrap();
+
+    let repo = repository::load_repository(&db).unwrap();
+    assert_eq!(repo.entries.len(), 2);
+
+    let found = repository::search(&repo.entries, "hello");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "hello");
+
+    let found = repository::search(&repo.entries, "ZZZ");
+    assert!(found.is_empty());
+
+    let best = repository::find_package(&repo.entries, "hello").unwrap();
+    assert_eq!(best.version, "1.0.0");
+    assert!(repository::find_package(&repo.entries, "nope").is_none());
+}
+
+#[test]
+fn repository_newest_version_first() {
+    let idx = temp_dir("ver-index").join("index");
+    write(
+        &idx,
+        "name=hello\nversion=1.0.0\ndescription=A\nurl=/pkg/hello-1.prtwpkg\n\nname=hello\nversion=2.3.4\ndescription=B\nurl=/pkg/hello-2.prtwpkg\n\nname=hello\nversion=1.5.0\ndescription=C\nurl=/pkg/hello-15.prtwpkg\n".as_bytes(),
+    );
+    let db = temp_dir("ver-db");
+    repository::add_repo(&db, "example", idx.to_str().unwrap()).unwrap();
+    let repo = repository::load_repository(&db).unwrap();
+    let versions: Vec<_> = repo
+        .entries
+        .get("hello")
+        .unwrap()
+        .iter()
+        .map(|e| e.version.as_str())
+        .collect();
+    assert_eq!(versions, vec!["2.3.4", "1.5.0", "1.0.0"]);
 }
