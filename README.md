@@ -1,5 +1,7 @@
 # PRTW
 
+[![CI](https://github.com/dedyksuntoro/prtw/actions/workflows/ci.yml/badge.svg)](https://github.com/dedyksuntoro/prtw/actions/workflows/ci.yml)
+
 **PRTW** is a minimal operating system that **uses the Linux kernel** and runs a
 **Rust-based userspace**. The project and the OS share one name: `prtw` /
 **PRTW**.
@@ -94,7 +96,7 @@ What is used:
 Clone the repository (or enter an existing checkout), then run:
 
 ```bash
-git clone <repository-url> prtw
+git clone https://github.com/dedyksuntoro/prtw.git
 cd prtw
 make run
 ```

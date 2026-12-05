@@ -5,6 +5,7 @@ edition = "2021"
 description = "PRTW - a minimal Linux-based OS with a Rust userspace"
 authors = ["PRTW contributors"]
 license = "MIT"
+repository = "https://github.com/dedyksuntoro/prtw"
 readme = "README.md"
 keywords = ["linux", "rust", "operating-system", "initramfs", "qemu"]
 
